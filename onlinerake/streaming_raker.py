@@ -25,6 +25,7 @@ free ridge penalty in standard calibration software.
 
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass
 from math import log
 from typing import TYPE_CHECKING, Any
 
@@ -74,6 +75,73 @@ def arrival_weight(
         y = log(strength * q * design_weight) - strength * float(delta @ residual)
         weight = float(np.real(wrightomega(y))) / (strength * q)
     return min(max(weight, min_weight * design_weight), max_weight * design_weight)
+
+
+@dataclass(frozen=True)
+class MarginSnapshot:
+    """One target in its original units, with a signed weighted residual total."""
+
+    name: str
+    target: float
+    observed: float
+    residual: float
+    continuous: bool
+
+
+@dataclass(frozen=True)
+class RakingSnapshot:
+    """Aggregate state after n_obs arrivals. Bound hits precede any trimming."""
+
+    n_obs: int
+    total_weight: float
+    effective_sample_size: float
+    margins: tuple[MarginSnapshot, ...]
+    estimates: tuple[tuple[str, float], ...]
+    lower_hits: int
+    upper_hits: int
+    trimmed: int
+    min_weight: float
+    max_weight: float
+    trim: float | None
+    calibration_strength: float
+
+    @property
+    def largest_share_miss(self) -> MarginSnapshot | None:
+        """Binary margin furthest from target. Continuous units vary by feature."""
+        return max(
+            (m for m in self.margins if not m.continuous),
+            key=lambda m: abs(m.observed - m.target),
+            default=None,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Export detached aggregate diagnostics without individual weights."""
+        result = asdict(self)
+        result["estimates"] = dict(self.estimates)
+        miss = self.largest_share_miss
+        result["largest_share_miss"] = miss.name if miss else None
+        return result
+
+    def summary(self) -> str:
+        """Report balance, weight concentration and binding limits."""
+        lines = [
+            f"{self.n_obs} arrivals | "
+            f"effective sample size {self.effective_sample_size:.2f}",
+            f"Before trimming: {self.lower_hits} at lower bound, "
+            f"{self.upper_hits} at upper bound | {self.trimmed} trimmed",
+        ]
+        miss = self.largest_share_miss
+        if miss:
+            lines.append(
+                f"Largest share miss {miss.name}: {miss.observed:.2%} "
+                f"(target {miss.target:.2%})"
+            )
+        lines.extend(
+            f"{m.name}: mean {m.observed:.6g} (target {m.target:.6g})"
+            for m in self.margins
+            if m.continuous
+        )
+        return "\n".join(lines)
 
 
 class StreamingRaker:
@@ -156,6 +224,9 @@ class StreamingRaker:
         self._outcome_sums = np.zeros(len(self.outcome_names), dtype=np.float64)
         self._total_weight = 0.0
         self._sum_sq_weight = 0.0
+        self._lower_hits = 0
+        self._upper_hits = 0
+        self._trimmed = 0
         self._n_obs = 0
         self._weights: list[float] | None = [] if keep_weights else None
 
@@ -233,6 +304,42 @@ class StreamingRaker:
         """Weighted means of all registered outcomes."""
         return {name: self.estimate(name) for name in self.outcome_names}
 
+    def snapshot(self) -> RakingSnapshot:
+        """Freeze aggregate diagnostics for the stream so far.
+
+        Returns:
+            Immutable aggregate state at the current arrival count.
+
+        Raises:
+            ValueError: If no observations have arrived.
+        """
+        if not self.n_obs:
+            raise ValueError("No observations have arrived")
+        margins = self.margins
+        return RakingSnapshot(
+            n_obs=self.n_obs,
+            total_weight=self.total_weight,
+            effective_sample_size=self.effective_sample_size,
+            margins=tuple(
+                MarginSnapshot(
+                    name,
+                    float(self._target[i]),
+                    margins[name],
+                    float(self._residual[i]),
+                    bool(self._continuous[i]),
+                )
+                for i, name in enumerate(self._feature_names)
+            ),
+            estimates=tuple(self.estimates.items()),
+            lower_hits=self._lower_hits,
+            upper_hits=self._upper_hits,
+            trimmed=self._trimmed,
+            min_weight=self.min_weight,
+            max_weight=self.max_weight,
+            trim=self.trim,
+            calibration_strength=self.calibration_strength,
+        )
+
     def _features(self, obs: dict[str, Any] | Any) -> npt.NDArray[np.float64]:
         values = np.empty(len(self._feature_names), dtype=np.float64)
         for i, name in enumerate(self._feature_names):
@@ -271,16 +378,20 @@ class StreamingRaker:
         spread = np.ones_like(delta)
         rms = np.sqrt(self._squared_deviation / n)
         spread[self._continuous] = np.where(rms > 0.0, rms, 1.0)
+        design = float(design_weight) * n / self._design_total
         weight = arrival_weight(
             delta / spread,
             self._residual / spread,
-            float(design_weight) * n / self._design_total,
+            design,
             self.calibration_strength,
             self.min_weight,
             self.max_weight,
         )
+        self._lower_hits += int(weight == self.min_weight * design)
+        self._upper_hits += int(weight == self.max_weight * design)
         if self.trim is not None:
             mean = self._total_weight / self._n_obs if self._n_obs else 1.0
+            self._trimmed += int(weight > self.trim * mean)
             weight = min(weight, self.trim * mean)
         self._residual += weight * delta
         self._outcome_sums += weight * y
