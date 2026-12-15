@@ -23,6 +23,8 @@ import numpy as np
 from ._utils import requires_observations
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from .batch_ipf import BatchIPF
     from .online_raking_sgd import OnlineRakingSGD
 
@@ -51,6 +53,25 @@ DEFAULT_N_REPLICATES = 10
 AUTO_REPLICATE_SIZE = 100
 
 
+@dataclass(frozen=True)
+class ReplicationInfo:
+    """Settings and actual refits behind a calibration standard error.
+
+    Attributes:
+        requested_method: Scheme passed by the caller.
+        method: Scheme used, or None when fewer than two rows were available.
+        requested_groups: Number of groups requested.
+        groups: Number of refits, capped at the sample size or zero if unavailable.
+        seed: Seed for the balanced random grouping.
+    """
+
+    requested_method: str
+    method: str | None
+    requested_groups: int
+    groups: int
+    seed: int
+
+
 @dataclass
 class MarginCalibration:
     """How closely one weighted margin reached the target it was aimed at.
@@ -66,6 +87,7 @@ class MarginCalibration:
     depends on a default being right.
 
     Attributes:
+        replication: Settings shared by all margins in this report.
         feature: Name of the feature.
         target: The target the raker was aimed at.
         estimate: The weighted margin actually achieved.
@@ -105,6 +127,7 @@ class MarginCalibration:
     unclosed_fraction: float
     raw_estimate: float
     bias_reduction: float
+    replication: ReplicationInfo
 
 
 @dataclass
@@ -158,10 +181,9 @@ def resolve_replication_method(
 ) -> str:
     """Turn ``"auto"`` into the scheme it actually runs.
 
-    Call this to see what a default-argument call is about to do. Every public
-    function here takes ``method="auto"``, so without this the choice would be
-    invisible -- and a default that silently changes scheme is harder to reason
-    about than either fixed one.
+    Preview the scheme before fitting. For fewer than two observations
+    this still returns a proposed scheme, but no refits can run. Inspect
+    ``margin_calibration(raker)[0].replication`` for actual refits.
 
     ``"random_groups"`` scales the spread among ``G`` disjoint groups back up by
     ``1 / (G(G - 1))``, which assumes the margin's variance goes as ``1/n``. For
@@ -201,11 +223,8 @@ def resolve_replication_method(
     not a law, pass an explicit scheme if the choice matters to you, and do not
     read either column as a calibration guarantee.
 
-    The rule also bounds its own cost. Both schemes are linear in ``n``, and
-    jackknife refits roughly ``9x`` the rows, so its cost *rises* with ``n`` --
-    which is the regime handed to ``random_groups``. Cost peaks at the threshold
-    (0.65 s at ``n = 600``) and falls after, against 8.97 s for always-jackknife
-    at ``n = 4800``.
+    With ten groups the switch occurs at 1,000 observations. Jackknife
+    replays each row nine times and random groups replay each row once.
 
     Args:
         method: ``"auto"``, ``"random_groups"`` or ``"jackknife"``.
@@ -217,8 +236,9 @@ def resolve_replication_method(
         ``"auto"`` is returned unchanged.
 
     Raises:
-        ValueError: If ``method`` is not a known scheme, or ``n_replicates`` is
-            below 2.
+        ValueError: If ``method`` is not a known scheme, or the replicate count
+            is not an integer of at least 2, or the observation count is not
+            a nonnegative integer.
 
     Examples:
         >>> resolve_replication_method("auto", n_observations=300, n_replicates=10)
@@ -228,34 +248,43 @@ def resolve_replication_method(
         >>> resolve_replication_method("random_groups", 300, 10)
         'random_groups'
     """
-    _check_replication(method, n_replicates)
+    if method not in REPLICATION_METHODS:
+        raise ValueError(f"method must be one of {REPLICATION_METHODS}, got {method!r}")
+    for name, count, minimum in (
+        ("n_replicates", n_replicates, 2),
+        ("n_observations", n_observations, 0),
+    ):
+        if (
+            isinstance(count, bool)
+            or not isinstance(count, (int, np.integer))
+            or count < minimum
+        ):
+            raise ValueError(
+                f"{name} must be an integer of at least {minimum}, got {count!r}"
+            )
     if method != "auto":
         return method
-    groups = max(2, min(int(n_replicates), max(n_observations, 1)))
+    groups = min(int(n_replicates), int(n_observations))
     return (
         "random_groups"
-        if n_observations / groups >= AUTO_REPLICATE_SIZE
+        if groups >= 2 and int(n_observations) >= groups * AUTO_REPLICATE_SIZE
         else "jackknife"
     )
 
 
-def _check_replication(method: str, n_replicates: int) -> None:
-    """Reject replication settings that have no meaning.
-
-    Args:
-        method: Replication scheme name.
-        n_replicates: Number of replicate groups.
-
-    Raises:
-        ValueError: If ``method`` is not a known scheme, or ``n_replicates`` is
-            below 2.
-    """
-    if method not in REPLICATION_METHODS:
-        raise ValueError(f"method must be one of {REPLICATION_METHODS}, got {method!r}")
-    if n_replicates < 2:
-        raise ValueError(
-            f"n_replicates must be at least 2 to have a spread, got {n_replicates}"
-        )
+def _replication_info(
+    method: str, n: int, n_replicates: int, seed: int
+) -> ReplicationInfo:
+    """Resolve settings even for a stream too short to refit."""
+    resolved = resolve_replication_method(method, n, n_replicates)
+    requested = int(n_replicates)
+    return ReplicationInfo(
+        method,
+        resolved if n >= 2 else None,
+        requested,
+        min(requested, n) if n >= 2 else 0,
+        seed,
+    )
 
 
 def _unfitted_copy[RakerT: "OnlineRakingSGD"](raker: RakerT) -> RakerT:
@@ -365,141 +394,44 @@ def _refit_margins(raker: OnlineRakingSGD, index: np.ndarray) -> dict[str, float
     return replicate.margins
 
 
-def _replicate_margins(
-    raker: OnlineRakingSGD,
-    method: str,
-    n_replicates: int,
-    seed: int,
-) -> tuple[np.ndarray, int]:
-    """Calibrate each replicate subsample and collect its margins.
+def _replicate_subsets(n: int, info: ReplicationInfo) -> Iterator[np.ndarray]:
+    """Shuffle group labels while preserving arrival order within each refit."""
+    if info.method not in CONCRETE_REPLICATION_METHODS:
+        raise ValueError(f"expected a resolved scheme, got {info.method!r}")
+    assignment = _group_assignment(n, info.groups, info.seed)
+    for group in range(info.groups):
+        member = assignment == group
+        yield np.flatnonzero(member if info.method == "random_groups" else ~member)
 
-    Observations are split into groups systematically -- observation ``i`` joins
-    group ``i % groups`` -- which needs no random number generator and so makes
-    the variance estimate reproducible.
 
-    Comparing systematic and randomized grouping over 20-30 streams settles
-    nothing: re-running the same comparison on different streams reverses its
-    sign (0.91 and 0.97 on one set of streams, 1.09 and 1.15 on another). The
-    denominator in those ratios is a standard deviation estimated from 20-30
-    streams, whose own relative error is ``1/sqrt(2(S-1))`` -- about 15% at
-    S=25 -- so every one of those numbers sits within a couple of standard
-    errors of 1.0 and of each other.
-
-    What *is* measured, at 120 replicates per cell and monotone, is that the
-    raked margin's variance does not scale as ``1/n``:
-
-        m     sd(margin)   what 1/n predicts   ratio
-        80       0.01042             0.01440    0.72
-       200       0.00843             0.00910    0.93
-       400       0.00629             0.00644    0.98
-       800       0.00455             0.00455    1.00
-
-    At small ``m`` the margin is pinned tighter to the target -- fewer
-    observations satisfying the same constraints means more freedom per
-    constraint -- so it varies less than ``1/n`` implies. The mean gap is flat
-    (~0.019) across every ``m``, so this is a spread effect and not bias.
-
-    That matters for the choice of scheme. The random-groups scaling
-    ``1/(G(G-1))`` is unbiased only if ``Var(m) = (n/m) * Var(n)``; with G=10
-    the replicate is ``m = n/10``, in the region where that fails. Jackknife
-    replicates are ``m = n(1 - 1/G)``, at the safe end of the table. R's
-    ``survey`` goes further and uses delete-*one* (``m = n-1``) for its
-    jackknife, and defaults to linearization rather than replication at all.
-
-    The two schemes have since been separated, paired on identical streams, and
-    the prediction held: ``random_groups`` understates by an amount governed by
-    ``n/G``, while jackknife is within noise of the truth at every size tried.
-    :func:`resolve_replication_method` carries the table and is what ``"auto"``
-    consults.
-
-    Args:
-        raker: A fitted raker.
-        method: An already-resolved scheme -- ``"random_groups"`` or
-            ``"jackknife"``. ``"auto"`` is rejected; resolve it first.
-        n_replicates: Number of groups, capped at the number of observations.
-        seed: Seed for the balanced-but-randomized grouping. Vary it to see
-            how much the estimate depends on which observations shared a
-            replicate.
-
-    Returns:
-        tuple: An array of shape ``(groups, n_features)`` holding each
-        replicate's margins, and the number of groups actually used.
-
-    Raises:
-        ValueError: If ``method`` has not been resolved to a concrete scheme.
-    """
-    if method not in CONCRETE_REPLICATION_METHODS:
-        raise ValueError(
-            f"expected a resolved scheme, got {method!r}. Pass it through "
-            "resolve_replication_method first -- the subset rule below and the "
-            "scaling factor in _replication_variances must agree, and they can "
-            "only do that if the name is resolved once, before either sees it."
-        )
-    n = raker._n_obs
-    groups = max(2, min(int(n_replicates), n))
-    assignment = _group_assignment(n, groups, seed)
-    positions = np.arange(n)
-    names = raker._feature_names
-
-    subsets = (
-        (positions[assignment == g] for g in range(groups))
-        if method == "random_groups"
-        else (positions[assignment != g] for g in range(groups))
+def _replication_variance(estimates: np.ndarray, info: ReplicationInfo) -> np.ndarray:
+    """Scale the sum of squared deviations across refits for each estimate."""
+    groups = info.groups
+    deviations = estimates - estimates.mean(axis=0)
+    scale = (
+        1.0 / (groups * (groups - 1))
+        if info.method == "random_groups"
+        else (groups - 1) / groups
     )
-    # One refit per group, not one per group and feature: a replicate already
-    # carries every margin, and asking for them one at a time would recalibrate
-    # the same subsample once per feature.
-    replicates = [_refit_margins(raker, subset) for subset in subsets]
-    margins = np.array(
-        [[replicate[name] for name in names] for replicate in replicates],
-        dtype=float,
-    )
-    return margins, groups
+    return scale * np.sum(deviations**2, axis=0)
 
 
 def _replication_variances(
-    raker: OnlineRakingSGD,
-    method: str,
-    n_replicates: int,
-    seed: int,
+    raker: OnlineRakingSGD, info: ReplicationInfo
 ) -> dict[str, float]:
-    """Replication variance of every weighted margin, in one pass.
-
-    Kept separate from :func:`estimate_margin_variance` because a replicate
-    yields all the margins at once: asking for them one feature at a time would
-    recalibrate the whole set of replicates once per feature.
-
-    Args:
-        raker: A fitted raker.
-        method: ``"auto"``, ``"random_groups"`` or ``"jackknife"``.
-        n_replicates: Number of groups.
-        seed: Seed for the balanced-but-randomized grouping. Vary it to see
-            how much the estimate depends on which observations shared a
-            replicate.
-
-    Returns:
-        dict: Estimated variance per feature.
-    """
-    # Resolved once, here, rather than in each caller: this is the only place
-    # the scheme name reaches both the subset rule and the scaling factor, and
-    # resolving it twice risks the two disagreeing.
-    method = resolve_replication_method(method, raker._n_obs, n_replicates)
-    if raker._n_obs < 2:
-        # NaN, not 0.0. A single observation cannot be split into two groups, so
-        # the variance is unestimable -- and zero variance is a claim that the
-        # estimator cannot vary, which produced a zero-width 95% interval from
-        # one draw. That is the proportion_confint(0, 20) -> (0.0, 0.0) defect.
-        return dict.fromkeys(raker._feature_names, float("nan"))
-
-    margins, groups = _replicate_margins(raker, method, n_replicates, seed)
-    deviations = margins - margins.mean(axis=0)
-    scale = (
-        1.0 / (groups * (groups - 1))
-        if method == "random_groups"
-        else (groups - 1) / groups
+    """Each refit yields all margins. One row cannot estimate their spread."""
+    names = raker._feature_names
+    if info.groups == 0:
+        return dict.fromkeys(names, float("nan"))
+    replicates = (
+        _refit_margins(raker, subset)
+        for subset in _replicate_subsets(raker._n_obs, info)
     )
-    variances = scale * np.sum(deviations**2, axis=0)
-    return {name: float(variances[i]) for i, name in enumerate(raker._feature_names)}
+    margins = np.array(
+        [[row[name] for name in names] for row in replicates], dtype=float
+    )
+    variances = _replication_variance(margins, info)
+    return {name: float(variances[i]) for i, name in enumerate(names)}
 
 
 def estimate_margin_variance(
@@ -527,9 +459,11 @@ def estimate_margin_variance(
     off how much the answer moves -- so it prices in whatever the raker actually
     does.
 
-    Two schemes, both re-running the calibration:
+    The default ``"auto"`` uses random groups when the average group has at
+    least 100 observations and jackknife otherwise. Both schemes randomly
+    assign balanced groups using the seed and replay rows in arrival order.
 
-    ``"random_groups"`` (default)
+    ``"random_groups"``
         Split the stream into ``n_replicates`` disjoint groups, calibrate each
         group on its own, and take the spread of the group estimates divided by
         the number of groups (Wolter, *Introduction to Variance Estimation*,
@@ -546,14 +480,13 @@ def estimate_margin_variance(
         ``n_replicates`` full refits** -- about 4 s at the default group count on
         a 500-observation stream, and quadratic in stream length after that.
 
-    Measured against the spread of 100 independent 500-observation streams
-    (0.00528), both land inside the Monte Carlo noise: random groups 0.974 of the
-    truth at 10 groups, jackknife 1.024. At 1000 observations, 1.012 and 1.039.
+    See :func:`resolve_replication_method` for simulation results and
+    limitations. Both schemes can underestimate sampling variation.
 
     Args:
         raker: A fitted OnlineRakingSGD or OnlineRakingMWU object.
         feature: Name of the feature to estimate variance for.
-        method: Replication scheme, ``"random_groups"`` or ``"jackknife"``.
+        method: ``"auto"``, ``"random_groups"`` or ``"jackknife"``.
         n_replicates: Number of replicate groups. Capped at the number of
             observations, and at least 2. More groups give a steadier estimate;
             under ``"jackknife"`` they also cost proportionally more.
@@ -562,18 +495,18 @@ def estimate_margin_variance(
             replicate.
 
     Returns:
-        Estimated variance of the weighted margin. NaN if the raker holds no
-        observations, and 0.0 if it holds one, which has no spread to measure.
+        Estimated variance of the weighted margin. Fewer than two observations
+        give NaN because the spread cannot be estimated.
 
     Raises:
-        ValueError: If ``method`` is not a known scheme, or ``n_replicates`` is
-            below 2.
+        ValueError: If ``method`` is not a known scheme, or the replicate count
+            is not an integer of at least 2.
     """
-    _check_replication(method, n_replicates)
+    info = _replication_info(method, raker._n_obs, n_replicates, seed)
     if raker._n_obs == 0:
         return np.nan
 
-    return _replication_variances(raker, method, n_replicates, seed)[feature]
+    return _replication_variances(raker, info)[feature]
 
 
 def estimate_margin_std_error(
@@ -647,20 +580,19 @@ def margin_calibration(
             replicate.
 
     Returns:
-        List of MarginCalibration objects, one per feature.
+        List of MarginCalibration objects, one per feature. Each row shares
+        the same ``replication`` record. For example, with five observations
+        and ten requested groups, the default uses five jackknife refits.
 
     Raises:
-        ValueError: If ``method`` is not a known scheme, or ``n_replicates`` is
-            below 2.
+        ValueError: If ``method`` is not a known scheme, or the replicate count
+            is not an integer of at least 2.
     """
-    _check_replication(method, n_replicates)
+    info = _replication_info(method, raker._n_obs, n_replicates, seed)
     estimates = []
     margins = raker.margins
     raw_margins = raker.raw_margins
-    if raker._n_obs == 0:
-        variances = dict.fromkeys(raker._feature_names, np.nan)
-    else:
-        variances = _replication_variances(raker, method, n_replicates, seed)
+    variances = _replication_variances(raker, info)
 
     for feature in raker._feature_names:
         target = raker.targets[feature]
@@ -696,6 +628,7 @@ def margin_calibration(
                 unclosed_fraction=unclosed_fraction,
                 raw_estimate=raw,
                 bias_reduction=bias_reduction,
+                replication=info,
             )
         )
 

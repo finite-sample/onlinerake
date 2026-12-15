@@ -87,6 +87,7 @@ from .diagnostics import (
     InfeasibilityAnalysis,
     IPFComparison,
     MarginCalibration,
+    ReplicationInfo,
     analyze_infeasibility,
     check_target_feasibility,
     compare_to_ipf,
@@ -175,6 +176,7 @@ __all__ = [  # noqa: RUF022
     "verify_convergence_conditions",
     # Diagnostics and variance estimation
     "MarginCalibration",
+    "ReplicationInfo",
     "FeasibilityReport",
     "InfeasibilityAnalysis",
     "IPFComparison",

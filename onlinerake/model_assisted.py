@@ -841,41 +841,27 @@ def model_assisted_variance(
         ``nan`` below two observations, where it is unestimable.
 
     Raises:
-        ValueError: If ``method`` is unknown or ``n_replicates`` is below two.
+        ValueError: If ``method`` is unknown or the group count is not an
+            integer of at least two.
     """
-    from .diagnostics import _group_assignment, resolve_replication_method
-
-    n = raker._n_obs
-    # Resolved before the subset rule and the scaling factor below both branch
-    # on it, and validating is part of resolving.
-    method = resolve_replication_method(method, n, n_replicates)
-    if n < 2:
-        # Unestimable, not zero. Returning 0.0 here gave a zero-width 95%
-        # interval from a single observation.
-        return float("nan")
-
-    groups = max(2, min(int(n_replicates), n))
-    # Same randomized balanced assignment the margin path uses. A systematic
-    # `arange(n) % groups` collapses onto any period in arrival order that
-    # shares a factor with `groups`.
-    assignment = _group_assignment(n, groups, seed)
-    positions = np.arange(n)
-    subsets = (
-        (positions[assignment == g] for g in range(groups))
-        if method == "random_groups"
-        else (positions[assignment != g] for g in range(groups))
+    from .diagnostics import (
+        _replicate_subsets,
+        _replication_info,
+        _replication_variance,
     )
-    estimates = np.array([_refit_greg(raker, subset) for subset in subsets])
+
+    info = _replication_info(method, raker._n_obs, n_replicates, seed)
+    if info.groups == 0:
+        return float("nan")
+    estimates = np.array(
+        [
+            _refit_greg(raker, subset)
+            for subset in _replicate_subsets(raker._n_obs, info)
+        ]
+    )
     if not np.all(np.isfinite(estimates)):
         return float("nan")
-
-    deviations = estimates - estimates.mean()
-    scale = (
-        1.0 / (groups * (groups - 1))
-        if method == "random_groups"
-        else (groups - 1) / groups
-    )
-    return float(scale * np.sum(deviations**2))
+    return float(_replication_variance(estimates, info))
 
 
 def model_assisted_std_error(
@@ -899,7 +885,8 @@ def model_assisted_std_error(
         that is unavailable.
 
     Raises:
-        ValueError: If ``method`` is unknown or ``n_replicates`` is below two.
+        ValueError: If ``method`` is unknown or the group count is not an
+            integer of at least two.
     """
     variance = model_assisted_variance(raker, method, n_replicates, seed)
     return float(np.sqrt(variance)) if np.isfinite(variance) else float("nan")
@@ -928,7 +915,8 @@ def model_assisted_confidence_interval(
         unavailable.
 
     Raises:
-        ValueError: If ``method`` is unknown or ``n_replicates`` is below two.
+        ValueError: If ``method`` is unknown or the group count is not an
+            integer of at least two.
     """
     from .diagnostics import _z_score
 

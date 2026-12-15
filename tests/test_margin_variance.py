@@ -17,8 +17,9 @@ import pytest
 from onlinerake import OnlineRakingMWU, OnlineRakingSGD, Targets
 from onlinerake.diagnostics import (
     AUTO_REPLICATE_SIZE,
+    ReplicationInfo,
     _group_assignment,
-    _replicate_margins,
+    _replicate_subsets,
     _unfitted_copy,
     estimate_margin_std_error,
     estimate_margin_variance,
@@ -263,17 +264,10 @@ class TestAutoPicksAScheme:
         )
 
     def test_the_replicate_builder_refuses_an_unresolved_scheme(self):
-        """The invariant the one-choke-point design rests on.
-
-        ``_replicate_margins`` picks the subsets and ``_replication_variances``
-        picks the scaling factor. If ``"auto"`` reached the first of those it
-        would fall through to the jackknife subset rule while the second read
-        the name again and could scale for random groups. The guard makes that
-        a loud failure rather than a variance off by a factor of ``G**2``.
-        """
-        raker = _fitted(n=80)
+        """An unresolved scheme must never silently choose jackknife subsets."""
+        unresolved = ReplicationInfo("auto", "auto", 10, 10, 0)
         with pytest.raises(ValueError, match="expected a resolved scheme"):
-            _replicate_margins(raker, "auto", 10, 0)
+            list(_replicate_subsets(80, unresolved))
 
 
 class TestMarginCalibration:

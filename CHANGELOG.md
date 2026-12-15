@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Replication now requires an integer group count of at least two. Previously,
+  a count like `2.9` silently selected two groups and could change the method.
+  The method resolver also rejects fractional or negative observation counts.
+- Margin and model-assisted variances now share the grouping and scaling code.
+  The default still chooses random groups at 100 or more rows per group
+  on average and the delete-a-group jackknife below that threshold.
+
+### Added
+
+- Each `margin_calibration()` row includes `replication` with the requested
+  and actual method, group counts and seed. With fewer than two observations,
+  it reports zero refits, no method and an unavailable standard error.
+
 ## [3.2.0] - 2026-10-13
 
 ### Added
