@@ -832,7 +832,7 @@ def model_assisted_variance(
             ``"random_groups"`` for disjoint groups, or ``"jackknife"`` for
             delete-a-group.
         n_replicates: Number of groups, capped at the number of observations.
-        seed: Seed for the balanced-but-randomized grouping. Vary it to see
+        seed: Nonnegative integer for balanced random grouping. Vary it to see
             how much the estimate depends on which observations shared a
             replicate.
 
@@ -876,7 +876,7 @@ def model_assisted_std_error(
         raker: A fitted :class:`ModelAssistedRaker`.
         method: ``"auto"``, ``"random_groups"`` or ``"jackknife"``.
         n_replicates: Number of groups.
-        seed: Seed for the balanced-but-randomized grouping. Vary it to see
+        seed: Nonnegative integer for balanced random grouping. Vary it to see
             how much the estimate depends on which observations shared a
             replicate.
 
@@ -906,7 +906,7 @@ def model_assisted_confidence_interval(
         confidence_level: Coverage the interval claims.
         method: ``"auto"``, ``"random_groups"`` or ``"jackknife"``.
         n_replicates: Number of groups.
-        seed: Seed for the balanced-but-randomized grouping. Vary it to see
+        seed: Nonnegative integer for balanced random grouping. Vary it to see
             how much the estimate depends on which observations shared a
             replicate.
 

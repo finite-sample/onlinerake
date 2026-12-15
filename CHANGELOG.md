@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- Replication requires a nonnegative integer seed. Passing `None` previously
+  generated a different grouping on each call.
+
 - Replication now requires an integer group count of at least two. Previously,
   a count like `2.9` silently selected two groups and could change the method.
   The method resolver also rejects fractional or negative observation counts.

@@ -103,3 +103,12 @@ def test_report_identifies_the_explicit_scheme_and_reproduces_the_error():
     assert row.std_error == rake.estimate_margin_std_error(
         fit, row.feature, info.method, info.groups, info.seed
     )
+
+
+@pytest.mark.parametrize("seed", [None, -1, True, 1.5, np.random.default_rng(1)])
+@pytest.mark.parametrize("n", [0, 16])
+def test_seed_must_be_replayable(seed, n):
+    fit = _fit(range(n))
+    for func in (rake.margin_calibration, rake.model_assisted_variance):
+        with pytest.raises(ValueError, match="seed"):
+            func(fit, seed=seed)

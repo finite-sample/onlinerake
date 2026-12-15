@@ -87,7 +87,6 @@ class MarginCalibration:
     depends on a default being right.
 
     Attributes:
-        replication: Settings shared by all margins in this report.
         feature: Name of the feature.
         target: The target the raker was aimed at.
         estimate: The weighted margin actually achieved.
@@ -116,6 +115,7 @@ class MarginCalibration:
         raw_estimate: Unweighted sample proportion.
         bias_reduction: Percentage reduction in distance to target from
             reweighting.
+        replication: Settings shared by all margins in this report.
     """
 
     feature: str
@@ -176,6 +176,19 @@ def _group_assignment(n: int, groups: int, seed: int) -> np.ndarray:
     return np.random.default_rng(seed).permutation(np.arange(n) % groups)
 
 
+def _replication_integer(name: str, value: int, minimum: int) -> int:
+    """Normalize integer scalars without truncating floats or accepting flags."""
+    if (
+        isinstance(value, (bool, np.timedelta64))
+        or not isinstance(value, (int, np.integer))
+        or value < minimum
+    ):
+        raise ValueError(
+            f"{name} must be an integer of at least {minimum}, got {value!r}"
+        )
+    return int(value)
+
+
 def resolve_replication_method(
     method: str, n_observations: int, n_replicates: int
 ) -> str:
@@ -191,6 +204,21 @@ def resolve_replication_method(
     its target, because fewer observations satisfy the same constraints. Its
     replicates hold ``n/G`` observations and so sit in that region. Jackknife
     replicates hold ``n(1 - 1/G)`` and do not.
+
+    In a simulation with 120 streams per size, the observed standard
+    deviation of the raked margin fell more slowly than the inverse square
+    root of sample size. Scaling from 800 rows overpredicted the spread at
+    80 rows. Going the other way, scaling small groups up to the full sample
+    can understate its uncertainty.
+
+    ==== ============ =====================
+    Rows Observed SD  Predicted SD from 800
+    ==== ============ =====================
+    80   0.01042      0.01440
+    200  0.00843      0.00910
+    400  0.00629      0.00644
+    800  0.00455      0.00455
+    ==== ============ =====================
 
     Measured against the margin's own spread over 500-600 independent streams,
     with each scheme's mean taken over 120 further streams and the two schemes
@@ -250,24 +278,14 @@ def resolve_replication_method(
     """
     if method not in REPLICATION_METHODS:
         raise ValueError(f"method must be one of {REPLICATION_METHODS}, got {method!r}")
-    for name, count, minimum in (
-        ("n_replicates", n_replicates, 2),
-        ("n_observations", n_observations, 0),
-    ):
-        if (
-            isinstance(count, bool)
-            or not isinstance(count, (int, np.integer))
-            or count < minimum
-        ):
-            raise ValueError(
-                f"{name} must be an integer of at least {minimum}, got {count!r}"
-            )
+    requested = _replication_integer("n_replicates", n_replicates, 2)
+    n = _replication_integer("n_observations", n_observations, 0)
     if method != "auto":
         return method
-    groups = min(int(n_replicates), int(n_observations))
+    groups = min(requested, n)
     return (
         "random_groups"
-        if groups >= 2 and int(n_observations) >= groups * AUTO_REPLICATE_SIZE
+        if groups >= 2 and n >= groups * AUTO_REPLICATE_SIZE
         else "jackknife"
     )
 
@@ -283,7 +301,7 @@ def _replication_info(
         resolved if n >= 2 else None,
         requested,
         min(requested, n) if n >= 2 else 0,
-        seed,
+        _replication_integer("seed", seed, 0),
     )
 
 
@@ -490,7 +508,7 @@ def estimate_margin_variance(
         n_replicates: Number of replicate groups. Capped at the number of
             observations, and at least 2. More groups give a steadier estimate;
             under ``"jackknife"`` they also cost proportionally more.
-        seed: Seed for the balanced-but-randomized grouping. Vary it to see
+        seed: Nonnegative integer for balanced random grouping. Vary it to see
             how much the estimate depends on which observations shared a
             replicate.
 
@@ -523,7 +541,7 @@ def estimate_margin_std_error(
         feature: Name of the feature.
         method: Replication scheme, passed to :func:`estimate_margin_variance`.
         n_replicates: Number of replicate groups.
-        seed: Seed for the balanced-but-randomized grouping. Vary it to see
+        seed: Nonnegative integer for balanced random grouping. Vary it to see
             how much the estimate depends on which observations shared a
             replicate.
 
@@ -575,7 +593,7 @@ def margin_calibration(
         raker: A fitted OnlineRakingSGD or OnlineRakingMWU object.
         method: Replication scheme, passed to :func:`estimate_margin_variance`.
         n_replicates: Number of replicate groups.
-        seed: Seed for the balanced-but-randomized grouping. Vary it to see
+        seed: Nonnegative integer for balanced random grouping. Vary it to see
             how much the estimate depends on which observations shared a
             replicate.
 
