@@ -5,7 +5,7 @@ build-backend = "uv_build"
 [project]
 name = "onlinerake"
 version = "3.2.0"
-description = "Survey raking on streams, in fixed memory"
+description = "Raking (survey weighting to population margins) on streaming data in fixed memory"
 readme = "README.md"
 requires-python = ">=3.13"
 authors = [
@@ -20,6 +20,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Mathematics",
+    "Topic :: Sociology",
 ]
 
 dependencies = [
@@ -33,6 +34,7 @@ Homepage = "https://github.com/finite-sample/onlinerake"
 Documentation = "https://finite-sample.github.io/onlinerake/"
 Repository = "https://github.com/finite-sample/onlinerake"
 Issues = "https://github.com/finite-sample/onlinerake/issues"
+Changelog = "https://github.com/finite-sample/onlinerake/blob/main/CHANGELOG.md"
 
 [tool.uv.build-backend]
 module-name = "onlinerake"
