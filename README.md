@@ -1,4 +1,6 @@
+<!-- py-canon:title:start -->
 # onlinerake: rake a stream without storing it
+<!-- py-canon:title:end -->
 
 [![PyPI version](https://img.shields.io/pypi/v/onlinerake.svg)](https://pypi.org/project/onlinerake/)
 [![PyPI Downloads](https://static.pepy.tech/badge/onlinerake)](https://pepy.tech/projects/onlinerake)
