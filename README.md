@@ -10,8 +10,8 @@
 **Rake a stream without storing it.**
 
 Raking adjusts weights so that weighted shares of groups (women, college
-graduates, people over 65) match known population shares. The standard
-algorithm, iterative proportional fitting (IPF), needs every row seen so far.
+graduates, people over 65) match known population shares. Our implementation of
+iterative proportional fitting (IPF) revisits every row at each fit.
 `StreamingRaker` keeps a fixed set of running totals instead: each arriving row
 gets its weight in closed form, earlier weights never change, and memory does
 not grow with the stream.
@@ -44,13 +44,13 @@ near 1, and income in dollars the same as in thousands.
 
 | Your situation | Use |
 |---|---|
-| Rows can be stored and the stream is survey-sized | Refit `BatchIPF` periodically. It is exact at each refit and gives the highest effective sample size. |
-| Rows cannot or should not be stored, memory is fixed, or the stream is long | `StreamingRaker`: `p + 5` numbers of state for `p` margins, constant cost per row. |
+| Rows can be stored and the stream is survey-sized | Refit `BatchIPF` periodically. It matches feasible margins on convergence. |
+| Even a table of group profiles is too large, individual weights must stay fixed, or the stream is long | `StreamingRaker`: `p + 5` numbers of state for `p` margins, constant cost per row. |
 | You want the batch version of the streaming objective | `fit_penalized_raking` |
 
 Measured cost per arriving row, eight margins (`eval_outputs/streaming_scaling.csv`):
 
-| Rows | `StreamingRaker` | IPF refit every 1,000 rows (amortized) |
+| Rows | `StreamingRaker` | One full IPF refit at this size divided by 1,000 |
 |---:|---:|---:|
 | 10,000 | 10 µs | 21 µs |
 | 100,000 | 13 µs | 150 µs |
@@ -60,8 +60,10 @@ The manuscript in [`ms/onlinerake.pdf`](ms/onlinerake.pdf) derives the update an
 evaluates it in six simulated scenarios with 50 replications each. With moderate
 targets, the error of a weighted outcome mean at the end of the stream is at most
 27% above full-data IPF. During the stream, it tracks the margins more closely
-than IPF refit every 1,000 rows in five of six scenarios. It does worse with
-extreme targets and with 50 margins, and its estimates depend on arrival order.
+than IPF refit every 1,000 rows in four of five scenarios and IPF refit at each
+doubling in five of six. The 500-row scenario has no 1,000-row refit. The stream
+does worse with extreme targets and with 50 margins, and its estimates depend
+on arrival order.
 
 ### How it works
 
@@ -73,14 +75,14 @@ targets more closely at the cost of more variable weights.
 
 `fit_penalized_raking(features, targets, calibration_strength)` minimizes the
 same objective over all stored rows at once (entropy balancing with a ridge
-penalty, which approaches IPF as the strength grows).
+penalty, which approaches IPF after normalization as the strength grows
+when strictly positive weights can match the targets).
 
 ## Online Classes That Store Every Row
 
 `OnlineRakingSGD` and `OnlineRakingMWU` store every row and re-optimize all
 weights at each arrival, so their cost per row grows with the stream. When rows
-can be stored, periodic `BatchIPF` is cheaper and exact at each refit; when they
-cannot, use `StreamingRaker`.
+can be stored, consider periodic `BatchIPF`. Otherwise use `StreamingRaker`.
 
 ```python
 from onlinerake import OnlineRakingSGD, Targets
