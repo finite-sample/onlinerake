@@ -64,6 +64,7 @@ docs = [
     # sphinx-gallery runs the scripts in docs/examples during the build.
     "sphinx-gallery>=0.19",
     "matplotlib>=3.5",
+    "pillow",
 ]
 
 [tool.ruff]
@@ -156,6 +157,13 @@ extend_exclude = ["ms"]
 [tool.codespell]
 builtin = "clear,rare,en-GB_to_en-US"
 
+[tool.uv.config-settings-package]
+# The gallery renders PNGs. Building Pillow from source need not require libjpeg.
+pillow = { jpeg = "disable" }
+
 [tool.uv.sources]
+# Matplotlib needs Pillow. Use the upstream fix for GHSA-rr9w-vmjp-9cg9
+# until a patched wheel is available on PyPI.
+pillow = { url = "https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz" }
 # The statistical test helper is unrelated to the simcheck package on PyPI.
 simcheck = { git = "https://github.com/finite-sample/simcheck" }
