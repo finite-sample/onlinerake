@@ -50,7 +50,7 @@ near 1, and income in dollars the same as in thousands.
 
 Measured cost per arriving row, eight margins (`eval_outputs/streaming_scaling.csv`):
 
-| Rows | `StreamingRaker` | IPF refit every 1,000 rows (amortized) |
+| Rows | `StreamingRaker` | One full IPF refit at this size divided by 1,000 |
 |---:|---:|---:|
 | 10,000 | 10 µs | 21 µs |
 | 100,000 | 13 µs | 150 µs |
@@ -76,7 +76,7 @@ targets more closely at the cost of more variable weights.
 `fit_penalized_raking(features, targets, calibration_strength)` minimizes the
 same objective over all stored rows at once (entropy balancing with a ridge
 penalty, which approaches IPF after normalization as the strength grows
-when the targets are attainable).
+when strictly positive weights can match the targets).
 
 ## Online Classes That Store Every Row
 
