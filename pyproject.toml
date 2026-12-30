@@ -143,7 +143,11 @@ testpaths = ["tests"]
 minversion = "6"
 log_level = "INFO"
 xfail_strict = true
-filterwarnings = ["error"]
+filterwarnings = [
+    "error",
+    # SciPy 1.18.1 still calls numpy.isfortran, which NumPy 2.6 deprecates.
+    "ignore:.*numpy.isfortran.* is deprecated:DeprecationWarning",
+]
 addopts = ["--strict-config", "--strict-markers", "-ra"]
 
 [tool.coverage.run]
