@@ -42,10 +42,10 @@ module-root = ""
 
 [dependency-groups]
 dev = [
-    "ruff>=0.17.7",
+    "ruff>=0.17.8",
     "pyright>=1.1.390",
     "pre-commit>=4",
-    "pydoclint>=0.9",
+    "pydoclint>=0.12.1",
     { include-group = "test" },
 ]
 test = [
