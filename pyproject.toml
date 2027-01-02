@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "onlinerake"
-version = "3.2.0"
+version = "3.3.0"
 description = "Raking (survey weighting to population margins) on streaming data in fixed memory"
 readme = "README.md"
 requires-python = ">=3.14"

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## 3.3.0 - 2027-01-02
+
+- Require Python 3.14 or later. On earlier Python versions, use 3.2.0 if compatible.
+- Minimum runtime dependencies are numpy 2.4.6, pandas 2.3.3, scipy 1.16.1.
+
 ### Fixed
 
 - Replication requires a nonnegative integer seed. Passing `None` previously

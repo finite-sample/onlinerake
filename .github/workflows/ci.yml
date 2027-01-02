@@ -22,7 +22,6 @@ jobs:
     uses: gojiplus/py-canon/.github/workflows/reusable-ci.yml@v1
     with:
       run-lower-bounds: true
-      # The reusable default starts at 3.11; this package requires >=3.12.
       python-versions: '["3.14", "3.15"]'
       wheel-import: onlinerake
       coverage-floor: 89
