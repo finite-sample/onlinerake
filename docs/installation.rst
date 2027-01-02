@@ -4,9 +4,10 @@ Installation
 Requirements
 ------------
 
-- Python 3.12 or later
-- NumPy >= 1.21
-- Pandas >= 1.3
+- Python 3.14 or later
+- NumPy >= 2.4.6
+- pandas >= 2.3.3
+- SciPy >= 1.16.1
 
 From PyPI (Recommended)
 -----------------------
